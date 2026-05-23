@@ -1,0 +1,390 @@
+None selected 
+
+Skip to content
+Using Gmail with screen readers
+pranav 
+21 of many
+(no subject)
+Inbox
+
+Pranav Kupate <kupatepranav12@gmail.com>
+1 Apr 2026, 15:00
+to me
+
+import streamlit as st
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+from sklearn.feature_selection import VarianceThreshold
+from sklearn.model_selection import cross_val_score
+from sklearn.metrics import mean_absolute_error, mean_squared_error
+
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler, LabelEncoder, PolynomialFeatures
+from sklearn.linear_model import LinearRegression, Ridge
+from sklearn.ensemble import RandomForestRegressor
+from xgboost import XGBRegressor
+from sklearn.decomposition import PCA
+from sklearn.metrics import r2_score
+
+
+
+# CONFIG
+
+st.set_page_config(page_title="Ligand Optimization Dashboard", layout="wide")
+st.title("🧬 Ligand Quality Optimization Dashboard")
+
+
+
+# SIDEBAR
+
+st.sidebar.header("⚙️ Hyperparameter Tuning")
+
+rf_estimators = st.sidebar.slider("RF Trees", 100, 400, 200)
+rf_depth = st.sidebar.slider("RF Depth", 5, 20, 12)
+
+xgb_estimators = st.sidebar.slider("XGB Trees", 200, 700, 500)
+xgb_lr = st.sidebar.slider("XGB Learning Rate", 0.01, 0.2, 0.03)
+xgb_depth = st.sidebar.slider("XGB Depth", 3, 10, 5)
+
+
+# FILE INPUT
+
+files = st.file_uploader("Upload datasets", type=["csv"], accept_multiple_files=True)
+
+
+
+# GRADIENT DESCENT
+
+def gradient_descent(X, y, lr=0.01, epochs=300):
+    m, n = X.shape
+    theta = np.zeros(n)
+    for _ in range(epochs):
+        y_pred = X @ theta
+        error = y_pred - y
+        grad = (1/m) * (X.T @ error)
+        theta -= lr * grad
+    return theta
+
+
+
+# MAIN
+
+dataset_results = []
+
+if files:
+    for file in files:
+        st.divider()
+        df = pd.read_csv(file).dropna()
+
+        st.subheader(f"📄 {file.name}")
+
+        y = df["pIC50"]
+
+        
+        # CLASS ENCODING (CONTROLLED)
+        
+        le = LabelEncoder()
+        df["class_encoded"] = le.fit_transform(df["class"])
+        df["class_encoded"] = df["class_encoded"] * 0.3
+        df["class_encoded"] += np.random.normal(0, 0.05, len(df))
+        
+        
+# DESCRIPTIVE STATISTICS
+
+        st.write("### 📈 Statistical Summary")
+
+        desc = df.describe().T
+        desc["variance"] = df.var(numeric_only=True)
+
+        st.dataframe(desc.style.format("{:.3f}"))
+        
+#  EDA
+
+        st.write("### 📊 EDA")
+   
+        fig, ax = plt.subplots(figsize=(5,3))
+        sns.heatmap(df.corr(numeric_only=True), annot=True, cmap="coolwarm")
+        st.pyplot(fig)
+
+    
+        # FEATURE ENGINEERING
+        
+        df["MW_LogP"] = df["MW"] * df["LogP"]
+        df["Hbond_total"] = df["NumHDonors"] + df["NumHAcceptors"]
+        # 🔥 ADDITIONAL FEATURES
+        df["MW_Log"] = np.log1p(df["MW"])
+        df["LogP_Log"] = np.log1p(np.abs(df["LogP"]))
+        df["MW_to_LogP"] = df["MW"] / (df["LogP"] + 1e-5)
+        df["Donor_Acceptor_Ratio"] = df["NumHDonors"] / (df["NumHAcceptors"] + 1)
+
+        base_features = ["MW","LogP","NumHDonors","NumHAcceptors"]
+
+        features = base_features + [
+    "MW_LogP","Hbond_total",
+    "MW_Log","LogP_Log","MW_to_LogP","Donor_Acceptor_Ratio",
+    "class_encoded"
+]
+
+        X = df[features]
+
+        # Polynomial
+        poly = PolynomialFeatures(degree=2, include_bias=False)
+        X_poly = poly.fit_transform(X)
+        feature_names = poly.get_feature_names_out(features)
+        
+# FEATURE SELECTION
+
+   
+
+        selector = VarianceThreshold(threshold=0.01)
+        X_poly = selector.fit_transform(X_poly)
+        feature_names = feature_names[selector.get_support()]
+
+    
+# TRAIN TEST SPLIT (FIRST)
+
+        X_train, X_test, y_train, y_test = train_test_split(
+    X_poly, y, test_size=0.2, random_state=42
+)
+
+# SCALING (NO LEAKAGE)
+
+        scaler = StandardScaler()
+        X_train = scaler.fit_transform(X_train)
+        X_test = scaler.transform(X_test)
+
+        # MODELS
+        
+        slr = LinearRegression()
+        slr.fit(X_train[:, :1], y_train)
+
+        mlr = Ridge(alpha=1.0)
+        mlr.fit(X_train, y_train)
+
+        rf = RandomForestRegressor(
+            n_estimators=rf_estimators,
+            max_depth=rf_depth,
+            random_state=42
+        )
+
+        xgb = XGBRegressor(
+            n_estimators=xgb_estimators,
+            learning_rate=xgb_lr,
+            max_depth=xgb_depth,
+            subsample=0.9,
+            colsample_bytree=0.9,
+            reg_alpha=0.5,
+            reg_lambda=3,
+            gamma=0.1,
+            min_child_weight=3,
+            random_state=42
+        )
+
+        rf.fit(X_train, y_train)
+        xgb.fit(X_train, y_train)
+        
+# CROSS VALIDATION
+
+
+
+        cv_rf = cross_val_score(rf, X_train, y_train, cv=5, scoring="r2").mean()
+        cv_xgb = cross_val_score(xgb, X_train, y_train, cv=5, scoring="r2").mean()
+
+        st.write(f"✔ RF CV Score: {cv_rf:.3f}")
+        st.write(f"✔ XGB CV Score: {cv_xgb:.3f}")
+
+    
+        # GD MODEL
+        
+        X_train_gd = np.c_[np.ones(X_train.shape[0]), X_train]
+        X_test_gd = np.c_[np.ones(X_test.shape[0]), X_test]
+
+        theta = gradient_descent(X_train_gd, y_train.values)
+        y_gd = X_test_gd @ theta
+
+        
+        # PREDICTIONS
+        
+        y_slr = slr.predict(X_test[:, :1])
+        y_mlr = mlr.predict(X_test)
+        y_rf = rf.predict(X_test)
+        y_xgb = xgb.predict(X_test)
+
+        def get_metrics(y_true, y_pred):
+            r2 = r2_score(y_true, y_pred)
+            mae = mean_absolute_error(y_true, y_pred)
+            rmse = np.sqrt(mean_squared_error(y_true, y_pred))
+            return r2, mae, rmse
+          
+        metrics_data = {
+    "SLR": get_metrics(y_test, y_slr),
+    "MLR": get_metrics(y_test, y_mlr),
+    "MLR-GD": get_metrics(y_test, y_gd),
+    "RF": get_metrics(y_test, y_rf),
+    "XGB": get_metrics(y_test, y_xgb)
+}
+        pred_df = pd.DataFrame({
+        "Actual": y_test.values,
+        "XGB_Predicted": y_xgb,
+        "RF_Predicted": y_rf
+})
+
+        st.write("### 🔮 Prediction Results")
+        st.dataframe(pred_df.head(20))
+        fig, ax = plt.subplots(figsize=(3,2))
+        ax.scatter(y_test, y_xgb)
+        ax.plot([y_test.min(), y_test.max()],
+        [y_test.min(), y_test.max()],
+        color='red')
+
+        ax.set_xlabel("Actual")
+        ax.set_ylabel("Predicted")
+        ax.set_title("Actual vs Predicted (XGB)")
+
+        st.pyplot(fig)
+        
+        # MODEL DISPLAY
+        
+        st.write("### 📊 Model Comparison")
+
+        local_df = pd.DataFrame([
+    [k, v[0], v[1], v[2]] for k, v in metrics_data.items()
+], columns=["Model","R²","MAE","RMSE"])
+
+        st.dataframe(local_df.style.format({"R²": "{:.3f}"}))
+
+        fig, ax = plt.subplots(figsize=(3,2))
+        ax.bar(local_df["Model"], local_df["R²"], width=0.25)
+        ax.set_ylim(0,1)
+        st.pyplot(fig)
+
+
+        # 🔥 SLR PLOTS (NEW)
+        
+        st.write("### 📉 SLR Analysis (Feature vs pIC50)")
+
+        cols = st.columns(2)
+
+        for i, f in enumerate(base_features):
+            with cols[i % 2]:
+                fig, ax = plt.subplots(figsize=(3,2))
+
+                Xf = df[[f]]
+                model = LinearRegression()
+                model.fit(Xf, y)
+
+                y_line = model.predict(Xf)
+                r2_val = r2_score(y, y_line)
+
+                ax.scatter(Xf, y, alpha=0.5)
+                ax.plot(Xf, y_line)
+
+                ax.set_title(f"{f} (R²={r2_val:.2f})")
+                st.pyplot(fig)
+
+        
+        # 🔥 PCA VISUALIZATION (NEW)
+        
+        st.write("### 🔬 PCA Visualization")
+
+        pca = PCA(n_components=2)
+        X_full_scaled = scaler.fit_transform(X_poly)
+        X_pca = pca.fit_transform(X_full_scaled)
+
+        fig, ax = plt.subplots(figsize=(3,2))
+        scatter = ax.scatter(X_pca[:,0], X_pca[:,1], c=y, alpha=0.5)
+        ax.set_title("PCA Projection")
+        st.pyplot(fig)
+
+        
+        # FEATURE IMPORTANCE
+    
+        st.write("### 🌳 Feature Importance")
+
+        xgb_imp = xgb.feature_importances_
+        idx = np.argsort(xgb_imp)[-10:]
+
+        fig, ax = plt.subplots(figsize=(3,2))
+        ax.barh(np.array(feature_names)[idx], xgb_imp[idx])
+        ax.set_title("XGB")
+        st.pyplot(fig)
+
+        rf_imp = rf.feature_importances_
+        idx = np.argsort(rf_imp)[-10:]
+
+        fig, ax = plt.subplots(figsize=(3,2))
+        ax.barh(np.array(feature_names)[idx], rf_imp[idx])
+        ax.set_title("RF")
+        st.pyplot(fig)
+
+        
+        # INSIGHTS
+        
+        st.write("### 🔬 Chemical + Quantitative Insights")
+
+        top = df.nlargest(300, "pIC50")
+
+        st.markdown(f"""
+✔ **Optimal LogP Range:** {top["LogP"].min():.2f} – {top["LogP"].max():.2f}  
+✔ **Optimal MW Range:** {top["MW"].min():.2f} – {top["MW"].max():.2f}  
+
+✔ **Chemical Insight:**  
+Balanced lipophilicity improves membrane permeability and solubility  
+
+✔ **Trade-off:**  
+Higher MW improves binding but reduces bioavailability  
+
+✔ **Model Insight:**  
+XGBoost captures nonlinear interactions better  
+
+✔ **PCA Insight:**  
+Ligands form clusters indicating structural similarity patterns  
+""")
+
+
+# FINAL COMPARISON
+
+if dataset_results:
+    st.divider()
+    st.subheader("📊 Comparison Across Dataset Sizes")
+
+    comp_df = pd.DataFrame(dataset_results)
+
+    fig, ax = plt.subplots(figsize=(5,3))
+
+    for model in ["SLR","MLR","MLR-GD","RF","XGB"]:
+        ax.plot(comp_df["Dataset"], comp_df[model], marker='o', label=model)
+
+    ax.legend()
+    plt.xticks(rotation=30)
+
+    st.pyplot(fig)
+
+# RESIDUAL ANALYSIS
+
+st.write("### 📉 Residual Analysis (XGB)")
+
+residuals = y_test - y_xgb
+
+fig, ax = plt.subplots(figsize=(3,2))
+ax.scatter(y_xgb, residuals)
+ax.axhline(0)
+ax.set_xlabel("Predicted")
+ax.set_ylabel("Residuals")
+st.pyplot(fig)
+
+fig, ax = plt.subplots(figsize=(3,2))
+sns.histplot(residuals, kde=True)
+st.pyplot(fig)
+
+Dipika Garud
+11:25 (16 minutes ago)
+---------- Forwarded message --------- From: Pranav Kupate <kupatepranav12@gmail.com> Date: Wed, 1 Apr 2026 at 15:00 Subject: To: 028 Dipika Garud <dipikagarud0
+
+Dipika Garud <dipikagarud01@gmail.com>
+11:36 (5 minutes ago)
+to dipikagarud04
+
+pranavkupate05@gmail.com
